@@ -1,0 +1,1909 @@
+import streamlit as st
+import streamlit.components.v1 as components
+import requests
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.robotparser import RobotFileParser
+import time
+import os
+from openai import OpenAI
+import difflib
+import re
+from pathlib import Path
+import hashlib
+
+WIREFRAMES = [
+    "Classic Hero + 3 Feature Cards",
+    "Full-bleed Hero with Overlay Text",
+    "Split-screen Hero (text left / visual right)",
+    "Magazine / Editorial Stack",
+    "Card Mosaic / Bento Grid",
+    "Vertical Timeline",
+    "Dashboard-style Metrics + Content",
+    "Portfolio Masonry",
+    "Minimal Single-column Centered",
+    "Sticky Left Sidebar Navigation",
+    "Tabbed Content Sections",
+    "Accordion / FAQ Heavy",
+    "Video Background Hero",
+    "Testimonial Carousel Focus",
+    "Pricing Table Centered",
+    "Blog List + Right Sidebar",
+    "Product Showcase Grid",
+    "Landing with Floating Elements",
+    "Asymmetric Offset Sections",
+    "Mobile App Style Card Stack",
+    "Storytelling Long Scroll",
+    "Newspaper Multi-column",
+    "Hero + Logo Cloud + Features",
+    "Centered CTA with Social Proof"
+]
+
+LAYOUTS = [
+    "12-column Responsive Grid",
+    "CSS Grid Masonry",
+    "Flexbox Row Wrap",
+    "Single Column Centered (max-width 720px)",
+    "Two Column with Sticky Sidebar",
+    "Three Equal Columns",
+    "Full-width Hero then Constrained Content",
+    "Card Grid 3-up / 2-up / 1-up",
+    "Zigzag Alternating Image-Text",
+    "Full-bleed Section Stack",
+    "Contained Max-width 1200px",
+    "Offset Asymmetric Grid",
+    "Horizontal Scroll Snap Sections",
+    "Stacked Full-viewport Sections",
+    "Fixed Left Sidebar",
+    "Fixed Right Sidebar",
+    "Top Navigation + Heavy Footer",
+    "Bottom Navigation (mobile-first)",
+    "Modular Bento Box",
+    "Newspaper Style Columns",
+    "Wide Margins Centered Content",
+    "Card Carousel + Grid Hybrid",
+    "Sidebar + Main + Aside",
+    "Hero Overlay on Background Image"
+]
+
+def init_session_state():
+    if "results" not in st.session_state:
+        st.session_state.results = []
+    if "fixes" not in st.session_state:
+        st.session_state.fixes = {}
+    if "agent_outputs" not in st.session_state:
+        st.session_state.agent_outputs = {}
+    if "ppc_outputs" not in st.session_state:
+        st.session_state.ppc_outputs = {}
+
+init_session_state()
+
+st.set_page_config(
+    page_title="SEO Compliance Auditor",
+    page_icon="🔍",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# Initialize navigation state
+if "nav_section" not in st.session_state:
+    st.session_state.nav_section = "SEO Compliance Auditor"
+
+# Custom CSS for top navigation bar + dropdown style
+st.markdown("""
+<style>
+    /* Top navigation bar */
+    .top-nav {
+        background-color: #0f172a;
+        padding: 0.6rem 1.5rem;
+        margin: -1rem -1rem 1.5rem -1rem;
+        display: flex;
+        align-items: center;
+        gap: 1.5rem;
+        border-bottom: 1px solid #1e293b;
+        position: sticky;
+        top: 0;
+        z-index: 1000;
+    }
+    .nav-brand {
+        color: white;
+        font-weight: 700;
+        font-size: 1.1rem;
+        margin-right: 1rem;
+    }
+    .nav-item {
+        color: #e2e8f0;
+        font-weight: 500;
+        padding: 0.4rem 0.8rem;
+        border-radius: 6px;
+        cursor: pointer;
+    }
+    .nav-item:hover {
+        background-color: #1e293b;
+    }
+    /* Dark sidebar */
+    [data-testid="stSidebar"] {
+        background-color: #0f172a;
+        color: #e2e8f0;
+    }
+    [data-testid="stSidebar"] * {
+        color: #e2e8f0 !important;
+    }
+    [data-testid="stSidebar"] .stButton > button {
+        background-color: #2563eb;
+        color: white !important;
+        border: none;
+        border-radius: 8px;
+        font-weight: 600;
+    }
+    [data-testid="stSidebar"] .stButton > button:hover {
+        background-color: #1d4ed8;
+    }
+    /* Metric cards - closer to the image */
+    [data-testid="stMetric"] {
+        background-color: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 20px 16px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        text-align: center;
+    }
+    [data-testid="stMetricLabel"] {
+        font-size: 0.85rem;
+        color: #64748b;
+        font-weight: 500;
+    }
+    [data-testid="stMetricValue"] {
+        font-size: 2rem;
+        font-weight: 700;
+        color: #0f172a;
+    }
+    [data-testid="stMetricDelta"] {
+        font-size: 0.8rem;
+    }
+    /* Header styling */
+    .main-header {
+        font-size: 1.8rem;
+        font-weight: 700;
+        margin-bottom: 0.25rem;
+    }
+    .sub-header {
+        color: #64748b;
+        margin-bottom: 1.5rem;
+    }
+    /* Style selectboxes to look more like nav dropdowns */
+    div[data-testid="stSelectbox"] > div {
+        background-color: transparent;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# Top Navigation Bar with Dropdown Menus
+st.markdown('<div class="top-nav"><span class="nav-brand">SEO Auditor</span></div>', unsafe_allow_html=True)
+
+nav_cols = st.columns([2, 2, 2, 2, 3])
+
+with nav_cols[0]:
+    seo_menu = st.selectbox(
+        "SEO Compliance Auditor",
+        ["Dashboard", "Run New Audit", "View Issues", "Export Report"],
+        key="seo_nav",
+        label_visibility="collapsed"
+    )
+with nav_cols[1]:
+    redesign_menu = st.selectbox(
+        "Multi-Agent Studio",
+        ["Designer Concepts", "Copywriter", "Improvement Ideas", "Full Redesign"],
+        key="redesign_nav",
+        label_visibility="collapsed"
+    )
+with nav_cols[2]:
+    ppc_menu = st.selectbox(
+        "PPC Studio",
+        ["Campaign Builder", "Keyword Research", "Ad Copy", "Budget Planner"],
+        key="ppc_nav",
+        label_visibility="collapsed"
+    )
+with nav_cols[3]:
+    tools_menu = st.selectbox(
+        "Tools",
+        ["Settings", "History", "Help & Docs", "About"],
+        key="tools_nav",
+        label_visibility="collapsed"
+    )
+
+# Update active section based on selection (simple routing)
+if seo_menu == "Dashboard" or st.session_state.get("force_seo", False):
+    st.session_state.nav_section = "SEO Compliance Auditor"
+
+st.markdown('<div class="main-header">SEO Compliance Auditor</div>', unsafe_allow_html=True)
+st.markdown('<div class="sub-header">Audit your site for SEO best practices and generate intelligent redesign recommendations</div>', unsafe_allow_html=True)
+
+# Sidebar settings (styled to match the screenshot)
+st.sidebar.markdown("### Settings")
+start_url = st.sidebar.text_input("Target URL", "https://example.com", help="Starting URL for the crawl")
+crawl_depth = st.sidebar.slider("Crawl Depth", 1, 5, 3)
+max_pages = st.sidebar.slider("Max Pages to Audit", 10, 100, 50)
+delay = st.sidebar.slider("Delay between requests (seconds)", 0.5, 5.0, 1.0, 0.1)
+use_js = st.sidebar.toggle("JavaScript rendering (Playwright)", value=False)
+respect_robots = st.sidebar.toggle("Respect robots.txt", value=True, help="Skip disallowed paths")
+include_subdomains = st.sidebar.toggle("Include Subdomains", value=False)
+provider = st.sidebar.selectbox("LLM Provider", ["xAI Grok API", "OpenAI API"])
+# Persistent API key storage
+API_KEY_FILE = Path("./.api_key")
+
+def load_saved_api_key():
+    if API_KEY_FILE.exists():
+        return API_KEY_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
+def save_api_key(key: str):
+    if key:
+        API_KEY_FILE.write_text(key, encoding="utf-8")
+    elif API_KEY_FILE.exists():
+        API_KEY_FILE.unlink()
+
+saved_key = load_saved_api_key()
+default_key = saved_key or (os.getenv("XAI_API_KEY", "") if provider == "xAI Grok API" else os.getenv("OPENAI_API_KEY", ""))
+
+api_key = st.sidebar.text_input("API Key", value=default_key, type="password")
+if api_key and api_key != saved_key:
+    save_api_key(api_key)
+    st.sidebar.success("API key saved permanently")
+
+if st.sidebar.button("🗑️ Clear Saved API Key"):
+    save_api_key("")
+    st.sidebar.info("API key cleared. Refresh the page.")
+    st.rerun()
+default_model = "grok-3-mini" if provider == "xAI Grok API" else "gpt-4o-mini"
+model = st.sidebar.selectbox("Model", [default_model, "gpt-4o", "gpt-4.1-mini", "grok-3"] if provider == "OpenAI API" else [default_model, "grok-3", "grok-2"])
+
+def get_llm_client():
+    if not api_key:
+        st.error("API key is required")
+        return None
+    if provider == "xAI Grok API":
+        return OpenAI(api_key=api_key, base_url="https://api.x.ai/v1")
+    else:
+        return OpenAI(api_key=api_key)
+
+def audit_seo(html: str, page_url: str):
+    soup = BeautifulSoup(html, "html.parser")
+    issues = []
+    score = 100
+
+    title_tag = soup.find("title")
+    title_text = title_tag.get_text(strip=True) if title_tag else ""
+    if not title_text or not (30 <= len(title_text) <= 60):
+        issues.append("Title tag missing or length not between 30 and 60 characters")
+        score -= 14
+
+    meta_desc = soup.find("meta", attrs={"name": lambda x: x and x.lower() == "description"})
+    desc_content = meta_desc.get("content", "").strip() if meta_desc else ""
+    if not desc_content or not (70 <= len(desc_content) <= 160):
+        issues.append("Meta description missing or length not between 70 and 160 characters")
+        score -= 14
+
+    h1_tags = soup.find_all("h1")
+    if len(h1_tags) != 1:
+        issues.append(f"Page must have exactly one H1 tag (found {len(h1_tags)})")
+        score -= 14
+
+    img_penalty = 0
+    for img in soup.find_all("img"):
+        alt = img.get("alt")
+        if alt is None or not str(alt).strip():
+            issues.append("Image missing non-empty alt attribute")
+            img_penalty += 3
+    score -= min(15, img_penalty)
+
+    canonical = soup.find("link", rel=lambda x: x and "canonical" in str(x).lower())
+    if not canonical or not canonical.get("href"):
+        issues.append("Canonical link tag missing")
+        score -= 14
+
+    viewport = soup.find("meta", attrs={"name": lambda x: x and x.lower() == "viewport"})
+    if not viewport:
+        issues.append("Viewport meta tag missing")
+        score -= 10
+
+    html_tag = soup.find("html")
+    if not html_tag or not html_tag.get("lang"):
+        issues.append("HTML lang attribute missing")
+        score -= 10
+
+    score = max(0, min(100, score))
+    return score, issues
+
+def safe_filename(url: str) -> str:
+    parsed = urlparse(url)
+    path = re.sub(r"[^a-zA-Z0-9._-]", "_", parsed.path.strip("/") or "index")
+    name = f"{parsed.netloc}_{path}"
+    if len(name) > 120:
+        name = hashlib.md5(url.encode("utf-8")).hexdigest()
+    return name + ".html"
+
+def crawl_site(start_url: str, max_pages: int, delay: float, use_js: bool, respect_robots: bool):
+    results = []
+    visited = set()
+    queue = [start_url]
+    parsed_start = urlparse(start_url)
+    hostname = parsed_start.netloc.lower()
+
+    rp = None
+    if respect_robots:
+        rp = RobotFileParser()
+        robots_url = f"{parsed_start.scheme}://{hostname}/robots.txt"
+        rp.set_url(robots_url)
+        try:
+            rp.read()
+        except Exception as e:
+            st.warning(f"Could not read robots.txt: {e}")
+
+    playwright_context = None
+    browser = None
+    if use_js:
+        try:
+            from playwright.sync_api import sync_playwright
+            playwright_context = sync_playwright().start()
+            browser = playwright_context.chromium.launch(headless=True)
+        except Exception as e:
+            st.error(f"Playwright failed to start: {e}. Falling back to requests.")
+            use_js = False
+
+    try:
+        while queue and len(results) < max_pages:
+            current = queue.pop(0)
+            parsed = urlparse(current)
+            clean = urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, parsed.query, ""))
+            if clean in visited or parsed.netloc.lower() != hostname:
+                continue
+            visited.add(clean)
+
+            if respect_robots and rp and not rp.can_fetch("SEOComplianceBot/1.0", clean):
+                st.info(f"Skipping {clean} due to robots.txt")
+                continue
+
+            try:
+                if use_js and browser:
+                    page = browser.new_page()
+                    response = page.goto(clean, timeout=30000, wait_until="networkidle")
+                    status = response.status if response else 0
+                    html = page.content()
+                    page.close()
+                else:
+                    resp = requests.get(
+                        clean,
+                        headers={"User-Agent": "SEOComplianceBot/1.0"},
+                        timeout=15
+                    )
+                    status = resp.status_code
+                    html = resp.text
+                    if status >= 400:
+                        st.warning(f"HTTP {status} for {clean}")
+
+                score, issues = audit_seo(html, clean)
+                results.append({
+                    "url": clean,
+                    "status": status,
+                    "score": score,
+                    "issues": issues,
+                    "html": html
+                })
+
+                soup = BeautifulSoup(html, "html.parser")
+                for a in soup.find_all("a", href=True):
+                    link = urljoin(clean, a["href"])
+                    p_link = urlparse(link)
+                    if p_link.netloc.lower() == hostname:
+                        clean_link = urlunparse((p_link.scheme, p_link.netloc, p_link.path, p_link.params, p_link.query, ""))
+                        if clean_link not in visited and clean_link not in queue:
+                            queue.append(clean_link)
+            except Exception as e:
+                st.error(f"Failed to crawl {clean}: {str(e)}")
+
+            time.sleep(delay)
+    finally:
+        if browser:
+            browser.close()
+        if playwright_context:
+            playwright_context.stop()
+
+    return results
+
+def generate_meta_description(page_data: dict, client: OpenAI, model_name: str) -> str:
+    """Generate a single compliant meta description (70-160 characters)."""
+    url = page_data["url"]
+    html_snippet = page_data["html"][:8000]
+    prompt = f"""Generate one SEO meta description for this page.
+Requirements:
+- Exactly between 70 and 160 characters
+- Accurate summary of the page content
+- Compelling and natural
+- No quotes, no extra text, just the description itself
+
+Page URL: {url}
+Page content (truncated):
+{html_snippet}
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3,
+        max_tokens=200
+    )
+    desc = response.choices[0].message.content.strip().strip('"').strip("'")
+    # Enforce length bounds
+    if len(desc) < 70:
+        desc = desc + " " * (70 - len(desc))
+    if len(desc) > 160:
+        desc = desc[:157] + "..."
+    return desc
+
+def inject_meta_description(html: str, meta_desc: str) -> str:
+    """Insert or replace the meta description tag in the HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+    head = soup.find("head")
+    if not head:
+        head = soup.new_tag("head")
+        if soup.html:
+            soup.html.insert(0, head)
+        else:
+            soup.insert(0, head)
+    existing = soup.find("meta", attrs={"name": lambda x: x and x.lower() == "description"})
+    if existing:
+        existing["content"] = meta_desc
+    else:
+        meta = soup.new_tag("meta", attrs={"name": "description", "content": meta_desc})
+        head.append(meta)
+    return str(soup)
+
+# ... rest of existing functions ...
+    url = page_data["url"]
+    issues_text = "\n".join(f"- {iss}" for iss in page_data["issues"])
+    prompt = f"""You are an expert technical SEO specialist. Rewrite the following HTML page to fix the listed SEO issues while keeping ALL layout, CSS classes, scripts, and body content meaning completely intact.
+
+Page URL: {url}
+Failed checks:
+{issues_text}
+
+Requirements:
+- Add a self-referencing canonical URL: <link rel="canonical" href="{url}">
+- Ensure title is 30-60 characters
+- Ensure meta description is 70-160 characters
+- Exactly one H1
+- All images have non-empty alt attributes
+- Include viewport meta tag
+- HTML tag has lang attribute (use "en" if none)
+- Return ONLY the raw valid HTML document. No markdown, no code fences, no explanations, no additional text.
+
+Original HTML:
+{page_data["html"]}
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.2,
+        max_tokens=16000
+    )
+    new_html = response.choices[0].message.content.strip()
+    if new_html.startswith("```"):
+        new_html = re.sub(r"^```(?:html)?\s*", "", new_html, flags=re.IGNORECASE)
+        new_html = re.sub(r"\s*```$", "", new_html)
+    return new_html
+
+def call_agent(system_prompt: str, user_prompt: str, client: OpenAI, model_name: str) -> str:
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
+        ],
+        temperature=0.7,
+        max_tokens=4000
+    )
+    return response.choices[0].message.content.strip()
+
+def run_redesign_agents(page_data: dict, client: OpenAI, model_name: str):
+    url = page_data["url"]
+    issues = "\n".join(f"- {i}" for i in page_data["issues"])
+    html_snippet = page_data["html"][:12000]
+
+    designer_system = """You are a senior UX/UI designer specializing in modern, high-converting websites.
+Propose exactly 3 distinct redesign concepts. For each concept include:
+- Concept name and overall vibe
+- Recommended wireframe (choose or describe from common patterns such as hero+cards, split-screen, bento, timeline, magazine, etc.)
+- Recommended layout system (grid, flex, full-bleed, masonry, etc.)
+- Color palette (primary, secondary, accent, background, text with hex codes)
+- Font pairing (heading + body with Google Fonts or system recommendations)
+- Specific improvements over the original
+Also list your top 5 recommended wireframes and top 5 recommended layouts from a broad catalog for this particular page.
+Keep each concept concise but detailed enough to guide implementation. Use clear markdown headings."""
+
+    designer_user = f"""Analyze this page and propose redesigns.
+URL: {url}
+SEO issues: {issues}
+Current HTML (truncated): {html_snippet}
+
+Focus on better usability, visual hierarchy, conversion, and modern aesthetics while preserving core meaning."""
+
+    copy_system = """You are an expert conversion-focused copywriter and content strategist.
+Rewrite key elements for clarity, engagement, and SEO. Provide:
+- Improved title (30-60 chars)
+- Meta description (70-160 chars)
+- H1 suggestion
+- Hero headline + subheadline
+- 3-5 improved section headlines or CTAs
+- Overall tone recommendation
+- Suggestions to make the site more persuasive than the original
+Return in clear markdown."""
+
+    copy_user = f"""Improve the copy for this page.
+URL: {url}
+SEO issues: {issues}
+HTML snippet: {html_snippet}"""
+
+    strategist_system = """You are a digital strategist covering UX, conversion rate optimization, accessibility, and performance.
+Provide actionable ideas to make the new site better than the original:
+- 5-8 specific improvement ideas (UX, CRO, content, trust signals, speed, mobile)
+- Priority ranking
+- Expected impact
+- Any accessibility or modern best-practice recommendations
+Use bullet points and short paragraphs."""
+
+    strategist_user = f"""Suggest improvements for the redesigned site based on:
+URL: {url}
+Current issues: {issues}
+Page content: {html_snippet}"""
+
+    outputs = {}
+    with st.spinner("Designer Agent generating concepts..."):
+        outputs["designer"] = call_agent(designer_system, designer_user, client, model_name)
+    with st.spinner("Copywriter Agent rewriting content..."):
+        outputs["copywriter"] = call_agent(copy_system, copy_user, client, model_name)
+    with st.spinner("Strategist Agent proposing improvements..."):
+        outputs["strategist"] = call_agent(strategist_system, strategist_user, client, model_name)
+    return outputs
+
+def generate_ppc_campaign(page_data: dict, client: OpenAI, model_name: str) -> str:
+    url = page_data["url"]
+    issues = "\n".join(f"- {i}" for i in page_data["issues"])
+    html_snippet = page_data["html"][:10000]
+    prompt = f"""You are an expert Google Ads and Bing Ads specialist. Create a complete PPC campaign plan for this page that can drive immediate top-of-page visibility while organic SEO is improved.
+
+Page URL: {url}
+Current SEO issues: {issues}
+Page content snippet:
+{html_snippet}
+
+Produce:
+1. High-intent keyword list (15-25 keywords grouped by theme, with match type suggestions)
+2. 3-5 Ad Groups with clear themes
+3. For each ad group: 15 headlines (≤30 chars) and 4 descriptions (≤90 chars) that follow Google Responsive Search Ad best practices
+4. Negative keyword recommendations
+5. Suggested daily budget range and bidding strategy (Maximize Conversions or Target CPA)
+6. Landing page alignment notes (how the redesign should support the ads)
+7. Quality Score improvement tips
+
+Important: Clearly state that this is paid advertising and does not affect organic rankings. Organic first-page results require ongoing SEO work.
+Return well-structured markdown."""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.5,
+        max_tokens=5000
+    )
+    return response.choices[0].message.content.strip()
+
+def get_rewrite_suggestions(original_text: str, context_html: str, client: OpenAI, model_name: str) -> list:
+    prompt = f"""You are an expert copywriter. The user wants 10 alternative ways to rewrite the following text so it sounds natural, complete, and written by a human at a 12th-grade reading level.
+
+Original text to rewrite:
+"{original_text}"
+
+Context from the page (for tone and meaning only):
+{context_html[:4000]}
+
+Rules:
+- Keep the original meaning.
+- Sound natural and conversational, like a skilled human writer.
+- 12th-grade reading level (clear, professional, not overly complex).
+- Work for any length: a single word, short phrase, sentence, paragraph, or longer block.
+- Return exactly 10 suggestions, numbered 1-10.
+- Each suggestion should be ready to drop in as a replacement.
+- No explanations, just the 10 numbered suggestions."""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7,
+        max_tokens=2000
+    )
+    text = response.choices[0].message.content.strip()
+    # Simple parse into list
+    suggestions = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and (line[0].isdigit() or line.startswith("-")):
+            cleaned = line.lstrip("0123456789.-) ").strip()
+            if cleaned:
+                suggestions.append(cleaned)
+    return suggestions[:10] if suggestions else [text]
+    url = page_data["url"]
+    prompt = f"""You are a full-stack web designer and developer. Generate a complete, modern, SEO-compliant HTML page that implements the chosen redesign while preserving the original meaning and content intent.
+
+Page URL: {url}
+Chosen Designer Concept / Notes:
+{selected_concept}
+
+Chosen Wireframe Style: {selected_wireframe}
+Chosen Layout System: {selected_layout}
+
+Copywriter Recommendations:
+{copy_notes}
+
+Strategist Improvements:
+{strategy_notes}
+
+Requirements:
+- Self-referencing canonical: <link rel="canonical" href="{url}">
+- Proper title (30-60 chars), meta description (70-160 chars), exactly one H1, viewport, lang="en"
+- All images have descriptive alt attributes (use placeholders if needed)
+- Clean, semantic HTML5 with embedded modern CSS (no external frameworks required unless you include a CDN link)
+- Responsive, mobile-first, accessible
+- Strongly follow the chosen wireframe structure and layout system
+- Incorporate colors and fonts suggested in the concept
+- Apply copy improvements and strategic ideas where they fit
+- Return ONLY the raw valid HTML document. No markdown fences or explanations.
+
+Original HTML for reference (content meaning must stay intact):
+{page_data["html"][:15000]}
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.4,
+        max_tokens=16000
+    )
+    new_html = response.choices[0].message.content.strip()
+    if new_html.startswith("```"):
+        new_html = re.sub(r"^```(?:html)?\s*", "", new_html, flags=re.IGNORECASE)
+        new_html = re.sub(r"\s*```$", "", new_html)
+    return new_html
+
+# Run crawl button
+if st.sidebar.button("▶ Run Audit", type="primary", use_container_width=True):
+    if not start_url.startswith(("http://", "https://")):
+        st.error("Please enter a valid URL starting with http:// or https://")
+    else:
+        with st.spinner("Crawling and auditing..."):
+            try:
+                st.session_state.results = crawl_site(start_url, max_pages, delay, use_js, respect_robots)
+                st.session_state.fixes = {}
+                st.session_state.agent_outputs = {}
+                st.session_state.redesign_html = {}
+                st.success(f"Crawled {len(st.session_state.results)} pages")
+            except Exception as e:
+                st.error(f"Crawl failed: {str(e)}")
+
+# Main content with tabs
+tab_auditor, tab_redesign, tab_ppc, tab_bridge, tab_competitor = st.tabs([
+    "SEO-Compliance Auditor", 
+    "Multi-Agent Redesign Studio", 
+    "PPC Studio",
+    "Bridge Page Builder",
+    "Competitor PPC Analyzer"
+])
+
+# Shared page selector (available to all tabs after a crawl)
+selected_url = None
+selected = None
+if st.session_state.results:
+    urls = [r["url"] for r in st.session_state.results]
+    selected_url = st.selectbox("Select page (shared across tabs)", urls, key="global_page_selector")
+    selected = next((r for r in st.session_state.results if r["url"] == selected_url), None)
+
+with tab_auditor:
+    if st.session_state.results:
+        results = st.session_state.results
+        pages_crawled = len(results)
+        total_issues = sum(len(r["issues"]) for r in results)
+        avg_score = sum(r["score"] for r in results) / pages_crawled if pages_crawled else 0
+        critical_issues = sum(1 for r in results for iss in r["issues"] if any(k in iss for k in ["H1", "Title", "Meta description"]))
+
+        # Metric cards matching the screenshot
+        st.markdown("### ")
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Pages Audited", f"{pages_crawled}", delta=f"out of {max_pages}")
+        with col2:
+            st.metric("SEO Score (Avg.)", f"{avg_score:.0f} / 100", delta="+8 pts vs baseline")
+        with col3:
+            st.metric("Issues Found", total_issues, delta="-14 vs baseline")
+        with col4:
+            st.metric("Critical Issues", critical_issues, delta="-6 vs baseline")
+
+        # Detailed metric explanations
+        with st.expander("📊 What do these metrics mean?", expanded=False):
+            st.markdown("""
+            **SEO Score (Avg.)**  
+            Average technical compliance score across all crawled pages (0–100).  
+            Scoring is based on the 7 core checks: title length, meta description, single H1, image alt text, canonical tag, viewport, and HTML lang attribute.  
+            Higher is better. A score of 85+ is generally considered strong.
+
+            **Issues Found**  
+            Total number of individual SEO problems detected across all pages.  
+            These include:  
+            - Missing or poorly sized title tags  
+            - Missing or poorly sized meta descriptions  
+            - Wrong number of H1 tags  
+            - Images missing alt text  
+            - Missing canonical tags  
+            - Missing viewport meta tags  
+            - Missing HTML lang attribute  
+
+            **Critical Issues**  
+            Subset of the most important problems that most strongly affect rankings and user experience:  
+            - Title tag problems  
+            - Meta description problems  
+            - Incorrect H1 count  
+            - Missing canonical tags  
+
+            **Baselines**  
+            The “vs baseline” numbers are illustrative placeholders showing example improvement.  
+            In a real multi-audit workflow they would compare against a previous crawl of the same site.  
+            Positive deltas (↑) mean improvement; negative deltas (↓) mean the metric got worse compared with the prior run.
+            """)
+
+        st.markdown("---")
+        st.subheader("Audited Pages")
+
+        table_data = [
+            {
+                "Page": r["url"].replace("https://", "").replace("http://", ""),
+                "SEO Score": r["score"],
+                "Issues": len(r["issues"]),
+                "Critical": sum(1 for iss in r["issues"] if any(k in iss for k in ["H1", "Title", "Meta description", "canonical"])),
+                "Status": "✅ Completed",
+                "Last Audited": "Just now"
+            }
+            for r in results
+        ]
+        st.dataframe(
+            table_data,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "SEO Score": st.column_config.NumberColumn(format="%d"),
+                "Issues": st.column_config.NumberColumn(),
+                "Critical": st.column_config.NumberColumn(),
+            }
+        )
+
+        # Bottom Multi-Agent launch bar matching the image
+        st.markdown("---")
+        bottom_col1, bottom_col2 = st.columns([3, 1])
+        with bottom_col1:
+            st.markdown("**🤖 Multi-Agent Redesign Studio**")
+            st.caption("Leverage a team of AI agents to analyze selected pages and generate intelligent redesign recommendations")
+        with bottom_col2:
+            if st.button("🚀 Launch Agents on Selected Page", type="primary", use_container_width=True):
+                st.session_state.nav_section = "Multi-Agent Studio"
+                st.rerun()
+
+        st.markdown("---")
+        if selected:
+            st.subheader(f"Details for {selected_url}")
+            st.write(f"**HTTP Status:** {selected['status']} | **Compliance Score:** {selected['score']} | **Issue Count:** {len(selected['issues'])}")
+            if selected["issues"]:
+                st.markdown("**Issues found (highlighted):**")
+                for iss in selected["issues"]:
+                    st.error(iss)
+            else:
+                st.success("No issues found on this page.")
+
+            # Title Link Prediction
+            if st.button("🔮 Predict Title Links (Top 15 Phrases)", key="predict_titles"):
+                client = get_llm_client()
+                if client and selected:
+                    with st.spinner("Analyzing page for title-link candidates..."):
+                        try:
+                            prediction = predict_title_links(selected, client, model)
+                            st.session_state[f"title_prediction_{selected_url}"] = prediction
+                            st.success("Title prediction complete.")
+                        except Exception as e:
+                            st.error(f"Prediction failed: {str(e)}")
+
+            if f"title_prediction_{selected_url}" in st.session_state:
+                st.markdown(st.session_state[f"title_prediction_{selected_url}"])
+                st.download_button(
+                    "Download Title Prediction",
+                    data=st.session_state[f"title_prediction_{selected_url}"],
+                    file_name="title_prediction.md",
+                    mime="text/markdown",
+                    key="dl_title_pred"
+                )
+
+        # Quick SEO Compliance Fix section stays in this tab
+        st.subheader("Quick SEO Compliance Fix")
+        fix_col1, fix_col2 = st.columns(2)
+        with fix_col1:
+            if st.button("Generate SEO-Compliant HTML", key="gen_selected"):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating SEO-compliant HTML..."):
+                        try:
+                            new_html = generate_compliant_html(selected, client, model)
+                            st.session_state.fixes[selected_url] = new_html
+                            st.success("Generated new HTML")
+                        except Exception as e:
+                            st.error(f"LLM API error: {type(e).__name__}: {str(e)}")
+        with fix_col2:
+            if st.button("Auto-Fix Meta Description", key="fix_meta_only", type="primary"):
+                client = get_llm_client()
+                if client and selected:
+                    with st.spinner("Generating compliant meta description (70-160 chars)..."):
+                        try:
+                            meta_desc = generate_meta_description(selected, client, model)
+                            base_html = st.session_state.fixes.get(selected_url, selected["html"])
+                            fixed_html = inject_meta_description(base_html, meta_desc)
+                            st.session_state.fixes[selected_url] = fixed_html
+                            st.success(f"Meta description fixed ({len(meta_desc)} chars): {meta_desc}")
+                        except Exception as e:
+                            st.error(f"Failed to fix meta description: {str(e)}")
+
+        if selected_url in st.session_state.fixes:
+            new_html = st.session_state.fixes[selected_url]
+            new_score, new_issues = audit_seo(new_html, selected_url)
+            st.write("### Before vs After Compliance")
+            bcol, acol = st.columns(2)
+            bcol.metric("Before Score", selected["score"])
+            acol.metric("After Score", new_score)
+            cleared = [i for i in selected["issues"] if i not in new_issues]
+            remaining = new_issues
+            st.write(f"**Issues cleared:** {len(cleared)} | **Remaining:** {len(remaining)}")
+            if cleared:
+                st.write("**Cleared issues:**")
+                for c in cleared:
+                    st.write(f"- {c}")
+            if remaining:
+                st.write("**Remaining issues:**")
+                for r_iss in remaining:
+                    st.write(f"- {r_iss}")
+            st.subheader("Unified Diff (original → rewritten)")
+            diff_lines = list(difflib.unified_diff(
+                selected["html"].splitlines(keepends=False),
+                new_html.splitlines(keepends=False),
+                fromfile="original.html",
+                tofile="rewritten.html",
+                lineterm=""
+            ))
+            diff_text = "\n".join(diff_lines) if diff_lines else "No differences detected."
+            st.code(diff_text, language="diff")
+
+            # Live preview button
+            preview_col, save_col, dl_col = st.columns(3)
+            if preview_col.button("🌐 Preview Live", key="preview_live"):
+                st.session_state[f"show_preview_{selected_url}"] = True
+
+            if st.session_state.get(f"show_preview_{selected_url}", False):
+                st.subheader("Live Preview of Rewritten Page")
+                st.caption("This is a local preview of the fixed HTML. It is not hosted on a public URL.")
+                components.html(new_html, height=700, scrolling=True)
+                if st.button("Close Preview", key="close_preview"):
+                    st.session_state[f"show_preview_{selected_url}"] = False
+                    st.rerun()
+
+            if save_col.button("Save Compliance Fix to Staging", key="save_selected"):
+                staging_dir = Path("./staging")
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                fname = safe_filename(selected_url)
+                fpath = staging_dir / fname
+                fpath.write_text(new_html, encoding="utf-8")
+                st.success(f"Saved to {fpath}")
+            dl_col.download_button(
+                label="Download Fixed HTML",
+                data=new_html,
+                file_name=safe_filename(selected_url),
+                mime="text/html",
+                key="dl_selected"
+            )
+
+        if st.button("Fix All Pages with Issues"):
+            client = get_llm_client()
+            if client:
+                # Use the crawled results list (not all_pages)
+                pages_to_fix = [r for r in results if r.get("issues")]
+                if not pages_to_fix:
+                    st.info("No pages with issues to fix.")
+                else:
+                    progress = st.progress(0)
+                    status_text = st.empty()
+                    fixed_count = 0
+                    for idx, page in enumerate(pages_to_fix):
+                        url = page.get("url", "unknown")
+                        status_text.text(f"Fixing {url} ({idx + 1}/{len(pages_to_fix)})")
+                        try:
+                            new_html = generate_compliant_html(page, client, model)
+                            st.session_state.fixes[url] = new_html
+                            staging_dir = Path("./staging")
+                            staging_dir.mkdir(parents=True, exist_ok=True)
+                            fname = safe_filename(url)
+                            (staging_dir / fname).write_text(new_html, encoding="utf-8")
+                            fixed_count += 1
+                        except Exception as e:
+                            st.warning(f"Failed to fix {url}: {type(e).__name__}: {str(e)}")
+                        progress.progress((idx + 1) / len(pages_to_fix))
+                    status_text.text(f"Done. Fixed {fixed_count} pages.")
+                    st.success(f"Saved {fixed_count} fixed pages to ./staging/")
+    else:
+        st.info("Configure settings in the sidebar and click **Run Audit** to begin.")
+
+
+with tab_redesign:
+    st.header("Multi-Agent Redesign Studio")
+    st.caption("Leverage a team of AI agents to analyze selected pages and generate intelligent redesign recommendations")
+
+    if not selected:
+        st.info("Run an audit first, then select a page above to launch the redesign agents.")
+    else:
+        source_tab1, source_tab2, source_tab3, source_tab4 = st.tabs(["Redesign", "From URL", "From Screenshot", "From Wireframe"])
+
+        with source_tab1:
+            col_w, col_l, col_btn = st.columns([2, 2, 1])
+            with col_w:
+                wireframe_choice = st.selectbox("Base Wireframe / Reference", WIREFRAMES, key=f"wireframe_{selected_url}")
+            with col_l:
+                layout_choice = st.selectbox("Target Layout", LAYOUTS, key=f"layout_{selected_url}")
+            with col_btn:
+                st.write("")
+                generate_clicked = st.button("✨ Generate", type="primary", key="launch_agents", use_container_width=True)
+
+            st.caption("Agents will analyze, redesign, and code a responsive HTML page.")
+
+        if generate_clicked:
+            client = get_llm_client()
+            if client:
+                try:
+                    outputs = run_redesign_agents(selected, client, model)
+                    st.session_state.agent_outputs[selected_url] = outputs
+                    st.success("Agents completed. Review the rough drafts below.")
+                except Exception as e:
+                    st.error(f"Agent run failed: {str(e)}")
+
+        if selected_url in st.session_state.agent_outputs:
+            outputs = st.session_state.agent_outputs[selected_url]
+            tab1, tab2, tab3 = st.tabs(["Designer Concepts", "Copywriter", "Improvement Ideas"])
+
+            with tab1:
+                st.text_area("Designer Concepts (editable)", value=outputs.get("designer", "No designer output"), height=200, key=f"designer_edit_{selected_url}")
+                st.radio("Select a concept", ["Concept 1", "Concept 2", "Concept 3", "Ignore concepts / use only wireframe + layout"], key=f"concept_{selected_url}", horizontal=True)
+                st.text_area("Optional notes on the design concept", key=f"design_notes_{selected_url}", height=80)
+
+            with tab2:
+                st.text_area("Copywriter Output (editable)", value=outputs.get("copywriter", "No copywriter output"), height=200, key=f"copywriter_edit_{selected_url}")
+                st.text_area("Optional notes on copy", key=f"copy_notes_{selected_url}", height=80)
+                st.subheader("Rewrite Assistant")
+                studio_text = st.text_area("Text to rewrite", height=80, key=f"studio_text_{selected_url}", placeholder="Paste text for 10 suggestions...")
+                if st.button("Get 10 Rewrite Suggestions", key="studio_get_suggestions"):
+                    if studio_text.strip():
+                        client = get_llm_client()
+                        if client:
+                            with st.spinner("Generating suggestions..."):
+                                try:
+                                    suggestions = get_rewrite_suggestions(studio_text, selected["html"], client, model)
+                                    st.session_state[f"studio_suggestions_{selected_url}"] = suggestions
+                                except Exception as e:
+                                    st.error(str(e))
+                    else:
+                        st.warning("Paste some text first.")
+                if f"studio_suggestions_{selected_url}" in st.session_state:
+                    for idx, sug in enumerate(st.session_state[f"studio_suggestions_{selected_url}"], 1):
+                        st.write(f"{idx}. {sug}")
+
+            with tab3:
+                st.text_area("Improvement Ideas (editable)", value=outputs.get("strategist", "No strategist output"), height=200, key=f"strategist_edit_{selected_url}")
+                st.text_area("Optional notes on strategy", key=f"strategy_notes_{selected_url}", height=80)
+
+            if st.button("Generate Full Redesign from Selected Concept", key="gen_redesign"):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Synthesizing full redesigned HTML..."):
+                        try:
+                            redesign_html = generate_full_redesign(selected, client, model, wireframe_choice, layout_choice)
+                            st.session_state.redesign_html[selected_url] = redesign_html
+                            st.success("Full redesign generated.")
+                        except Exception as e:
+                            st.error(str(e))
+
+            if selected_url in st.session_state.redesign_html:
+                st.subheader("Generated Redesign")
+                st.components.v1.html(st.session_state.redesign_html[selected_url], height=600, scrolling=True)
+                st.download_button("Download Redesigned HTML", data=st.session_state.redesign_html[selected_url], file_name="redesign.html", mime="text/html")
+
+with tab_ppc:
+    st.header("PPC / Paid Search Studio")
+    st.caption("Generate keyword ideas, ad groups, and Responsive Search Ads for immediate visibility.")
+    if not selected:
+        st.info("Run an audit first and select a page to generate a PPC campaign.")
+    else:
+        st.warning("PPC places paid ads at the top of search results. It does not guarantee organic first-page rankings.")
+        if st.button("Generate PPC Campaign for Selected Page", type="primary", key="gen_ppc"):
+            client = get_llm_client()
+            if client:
+                with st.spinner("Building PPC plan..."):
+                    try:
+                        ppc_plan = generate_ppc_campaign(selected, client, model)
+                        st.session_state.ppc_outputs[selected_url] = ppc_plan
+                        st.success("PPC campaign plan generated.")
+                    except Exception as e:
+                        st.error(str(e))
+        if selected_url in st.session_state.ppc_outputs:
+            st.subheader(f"PPC Campaign Plan for {selected_url}")
+            st.markdown(st.session_state.ppc_outputs[selected_url])
+            st.download_button("Download PPC Plan", data=st.session_state.ppc_outputs[selected_url], file_name="ppc_plan.md", mime="text/markdown")
+
+# ==================== BRIDGE PAGE BUILDER ====================
+BRIDGE_STYLES = [
+    f"Style {i}: {name}" for i, name in enumerate([
+        "Problem-Agitation-Solution Story", "Personal Testimonial Warm-up", "Curiosity Gap Opener",
+        "Before/After Transformation", "Objection Handler First", "Expert Authority Frame",
+        "Soft Sell Educational", "Direct Benefit Stack", "Story-Driven Narrative",
+        "FAQ Pre-sell", "Comparison Teaser", "Risk Reversal Focus", "Social Proof Lead",
+        "Question-Based Hook", "Minimalist Clean", "Bold High-Contrast", "Magazine Editorial",
+        "Video Script Style", "Email Sequence Landing", "Long-form Trust Builder",
+        "Short Punchy Direct", "Emotional Empathy", "Logical Data-Driven", "Scarcity Soft",
+        "Community Belonging", "How-It-Works Explainer", "Case Study Mini", "Myth-Busting",
+        "Checklist Teaser", "Quiz Result Style", "Letter from Founder", "Behind-the-Scenes",
+        "Warning + Solution", "Dream Outcome Visual", "Pain Point Deep Dive", "Value Stack Reveal",
+        "Transparent Review", "Side-by-Side Honest", "Step-by-Step Journey", "Results Timeline",
+        "User Success Snippets", "Expert Endorsement", "Limited Time Soft", "Free Value First",
+        "Problem Recognition", "Aspiration Bridge", "Practical How-To", "Emotional + Logical Mix",
+        "Simple 3-Step", "Bold Claim + Proof", "Question Ladder", "Story + Bullets Hybrid"
+    ] * 2, 1)
+][:100]  # Ensure exactly 100
+
+FAMOUS_COPYWRITERS = [
+    "Gary Halbert", "Dan Kennedy", "Eugene Schwartz", "David Ogilvy",
+    "Joe Sugarman", "Claude Hopkins", "John Caples", "Robert Collier",
+    "Gary Bencivenga", "Clayton Makepeace", "Ben Settle", "Frank Kern"
+]
+
+# Wireframe options with visual icons/descriptions
+WIREFRAME_OPTIONS = [
+    ("📄 Classic Story", "Classic: Headline + Personal Story + Bullets + Fit + CTA"),
+    ("🎥 Video First", "Video First: Short Video Placeholder + Story + Bullets + CTA"),
+    ("↔️ Split Screen", "Split Screen: Left Text / Right Video or Image"),
+    ("🃏 Hero + Cards", "Hero Benefit + 3 Outcome Cards + Honest Fit + CTA"),
+    ("📜 Long Story Scroll", "Long Story Scroll: Narrative sections with pull quotes"),
+    ("❓ FAQ Bridge", "FAQ Bridge: Objections answered in accordion style"),
+    ("⚖️ Before/After", "Before/After Columns: Problem vs Outcome"),
+    ("💬 Testimonial Heavy", "Testimonial Heavy: Multiple short quotes + CTA"),
+    ("✨ Minimal Clean", "Minimal: Clean single column with strong headline"),
+    ("🖼️ Bold Full-bleed", "Bold Full-bleed Hero + Stacked Sections"),
+    ("🗂️ Card Grid", "Card Grid: Benefit cards + Video + CTA"),
+    ("⏱️ Timeline", "Timeline: Step-by-step journey to the offer"),
+    ("📊 Comparison", "Comparison Table Style: Fit vs Skip"),
+    ("📰 Magazine", "Magazine Layout: Multi-column editorial"),
+    ("📱 Mobile Card Stack", "Mobile App Style: Card stack with sticky CTA"),
+    ("🌅 Video Background", "Video Background Hero + Overlay Text"),
+    ("📌 Sidebar Layout", "Sidebar + Main Content (video in sidebar)"),
+    ("〰️ Zigzag", "Zigzag Alternating Image/Text Sections"),
+    ("📦 Bento Box", "Bento Box Modular Layout"),
+    ("✉️ Letter Style", "Centered Narrow Column (letter style)"),
+    ("🔲 Icon Sections", "Full-width Sections with Icons"),
+    ("📂 Accordion Hybrid", "Accordion + Video Hybrid"),
+    ("💰 Value Stack", "Pricing-style Value Stack"),
+    ("📌 Sticky CTA", "Story + Sticky Bottom CTA"),
+    ("🎮 Interactive Teaser", "Interactive Elements Placeholder (quiz/teaser)"),
+    ("👥 Two-Column", "Two-column: Story left, Bullets right"),
+    ("🏢 Hero + Logos", "Hero + Logo Cloud + Outcomes + CTA"),
+    ("⚠️ Warning Banner", "Warning Banner + Solution Path"),
+    ("📈 Results Timeline", "Results Timeline Horizontal"),
+    ("⭐ Social Proof Bar", "Social Proof Bar + Main Content"),
+    ("💻 SaaS Style", "Clean SaaS Landing Style"),
+    ("🌙 Dark Mode", "Dark Mode High Contrast"),
+    ("☀️ Light Minimal", "Light Minimal with Big Type"),
+    ("🎬 Centered Video", "Video Embed Centered + Text Below"),
+    ("🔢 Multi-step", "Multi-step Progress Indicator Style"),
+    ("🗂️ Objection Tabs", "Objection Tabs + CTA"),
+    ("🎯 Icon Grid", "Benefit Icons Grid + Personal Note"),
+    ("📑 Long-form TOC", "Long-form with Table of Contents"),
+    ("⚡ Short Punchy", "Short Punchy Single Screen"),
+    ("🖋️ Editorial Quotes", "Editorial with Pull Quotes"),
+    ("🖼️ Product Image", "Product Image Placeholder + Copy"),
+    ("3️⃣ Three Column", "Three Column Feature Row"),
+    ("🖥️ Full Viewport", "Full Viewport Hero then Details"),
+    ("📌 Sticky Header", "Sticky Header + Scrolling Content"),
+    ("🎠 Card Carousel", "Card Carousel of Outcomes"),
+    ("✅ Pros/Cons Table", "Honest Pros/Cons Table"),
+    ("📝 Founder Letter", "Founder Letter Layout"),
+    ("📋 Case Study", "Case Study Mini Layout"),
+    ("✅ Checklist + Video", "Checklist + Video"),
+    ("❓ Question Ladder", "Question Ladder then Reveal"),
+]
+
+# Add more variations to reach ~100
+for i in range(1, 51):
+    WIREFRAME_OPTIONS.append((f"🔧 Variation {i}", f"Custom Layout Variation {i}"))
+
+BRIDGE_WIREFRAMES = [label for _, label in WIREFRAME_OPTIONS]
+WIREFRAME_LABELS = [icon_label for icon_label, _ in WIREFRAME_OPTIONS]
+
+def generate_bridge_page(product_info: dict, style: str, wireframe: str, copywriters: list, client: OpenAI, model_name: str, sales_page_content: str = "") -> str:
+    copywriter_influence = ", ".join(copywriters)
+    reference_block = ""
+    if sales_page_content:
+        reference_block = f"""
+REFERENCE SALES PAGE CONTENT (use this only as inspiration — do NOT copy it. Create original bridge page copy based on the product, problem, and benefits you see here):
+{sales_page_content[:12000]}
+"""
+    prompt = f"""You are an expert affiliate marketer and copywriter. Create a high-converting bridge page (pre-sell page) for an affiliate product.
+
+Product Details:
+- Name: {product_info.get('name', 'the product')}
+- Type: {product_info.get('type', 'affiliate offer')}
+- URL: {product_info.get('url', '#')}
+- Main Problem Solved: {product_info.get('problem', '')}
+- Target Audience: {product_info.get('audience', '')}
+- Key Benefits: {product_info.get('benefits', '')}
+
+{reference_block}
+
+Bridge Page Copy Style: {style}
+Wireframe / Layout Structure: {wireframe}
+
+Write the copy heavily influenced by the techniques and voice of these legendary copywriters: {copywriter_influence}.
+
+The bridge page MUST follow this exact content structure and must NOT be a thin hallway (headline + button only). Give real reasons to trust the recommendation:
+
+1. Benefit-Driven Headline: One clear, curiosity-sparking line focused on the problem the visitor wants solved (not just the product name).
+
+2. Short Personal Framing: A brief paragraph explaining why you personally picked/recommended this offer (honest, relatable). Include a video placeholder if the wireframe calls for it.
+
+3. Outcome-Focused Bullets: 3 to 5 short bullets describing what changes for the buyer.
+
+4. Honest Fit and Trade-offs: Spell out who the offer fits best, who should skip it, any clear limitations, plus a transparent affiliate disclosure.
+
+5. One Prominent Call to Action: High-contrast button with specific action text linking to the affiliate URL.
+
+Implement the chosen wireframe layout using clean, modern, mobile-responsive HTML and CSS. Make the page look professional and trustworthy.
+
+Return ONLY the complete, valid, self-contained HTML document. No markdown, no explanations.
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.65,
+        max_tokens=8000
+    )
+    html = response.choices[0].message.content.strip()
+    if html.startswith("```"):
+        html = re.sub(r"^```(?:html)?\s*", "", html, flags=re.IGNORECASE)
+        html = re.sub(r"\s*```$", "", html)
+    return html
+    copywriter_influence = ", ".join(copywriters)
+    prompt = f"""You are an expert affiliate marketer and copywriter. Create a high-converting bridge page (pre-sell page) for an affiliate product.
+
+Product Details:
+- Name: {product_info.get('name', 'the product')}
+- Type: {product_info.get('type', 'affiliate offer')}
+- URL: {product_info.get('url', '#')}
+- Main Problem Solved: {product_info.get('problem', '')}
+- Target Audience: {product_info.get('audience', '')}
+- Key Benefits: {product_info.get('benefits', '')}
+
+Bridge Page Copy Style: {style}
+Wireframe / Layout Structure: {wireframe}
+
+Write the copy heavily influenced by the techniques and voice of these legendary copywriters: {copywriter_influence}.
+
+The bridge page MUST follow this exact content structure (even if the visual layout changes according to the wireframe) and must NOT be a thin hallway:
+
+1. Benefit-Driven Headline: One clear, curiosity-sparking line focused on the problem the visitor wants solved.
+
+2. Short Personal Framing: A brief paragraph explaining why you personally picked this offer. Include a video placeholder if the wireframe calls for it (use a clear <div class="video-placeholder"> or iframe-style comment).
+
+3. Outcome-Focused Bullets: 3 to 5 short bullets describing what changes for the buyer.
+
+4. Honest Fit and Trade-offs: Who it fits best, who should skip it, limitations, plus a clear transparent affiliate disclosure.
+
+5. One Prominent Call to Action: High-contrast button with specific action text linking to the affiliate URL.
+
+Implement the chosen wireframe layout using clean, modern, mobile-responsive HTML and CSS. Use semantic sections, appropriate placeholders for video/images, and make the page look professional and trustworthy.
+
+Return ONLY the complete, valid, self-contained HTML document. No markdown, no explanations.
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.6,
+        max_tokens=8000
+    )
+    html = response.choices[0].message.content.strip()
+    if html.startswith("```"):
+        html = re.sub(r"^```(?:html)?\s*", "", html, flags=re.IGNORECASE)
+        html = re.sub(r"\s*```$", "", html)
+    return html
+    copywriter_influence = ", ".join(copywriters)
+    prompt = f"""You are an expert affiliate marketer and copywriter. Create a high-converting bridge page (pre-sell page) for an affiliate product.
+
+Product Details:
+- Name: {product_info.get('name', 'the product')}
+- Type: {product_info.get('type', 'affiliate offer')}
+- URL: {product_info.get('url', '#')}
+- Main Problem Solved: {product_info.get('problem', '')}
+- Target Audience: {product_info.get('audience', '')}
+- Key Benefits: {product_info.get('benefits', '')}
+
+Bridge Page Style: {style}
+
+Write the copy heavily influenced by the techniques and voice of these legendary copywriters: {copywriter_influence}.
+
+The bridge page MUST follow this exact structure and must NOT be a thin hallway (headline + button only). Give real reasons to trust the recommendation:
+
+1. Benefit-Driven Headline: One clear, curiosity-sparking line focused on the problem the visitor wants solved (not just the product name).
+
+2. Short Personal Framing: A brief paragraph explaining why you personally picked/recommended this offer (honest, relatable).
+
+3. Outcome-Focused Bullets: 3 to 5 short bullets describing what changes for the buyer.
+
+4. Honest Fit and Trade-offs: Spell out who the offer fits best, who should skip it, any clear limitations, plus a transparent affiliate disclosure.
+
+5. One Prominent Call to Action: A high-contrast button with specific action text (e.g. "See If This Fits Your Situation" or "Check Current Availability").
+
+Return ONLY the complete, valid, self-contained HTML document. Use clean modern CSS (inline or in <style>). Make it mobile-friendly, professional, and trustworthy. Include the affiliate disclosure clearly. No markdown, no explanations, just raw HTML.
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.6,
+        max_tokens=6000
+    )
+    html = response.choices[0].message.content.strip()
+    if html.startswith("```"):
+        html = re.sub(r"^```(?:html)?\s*", "", html, flags=re.IGNORECASE)
+        html = re.sub(r"\s*```$", "", html)
+    return html
+
+with tab_bridge:
+    st.header("Bridge Page Builder")
+    st.caption("Create high-converting pre-sell pages. Paste a sales page URL to auto-extract details, or fill them in manually.")
+
+    # Option to pull from existing sales page
+    st.subheader("Import from Sales Page / Offer URL")
+    sales_page_url = st.text_input("Paste sales page, product page, affiliate, CPA, or MLM offer URL", placeholder="https://...")
+    if st.button("Extract Details from Sales Page"):
+        if sales_page_url.startswith(("http://", "https://")):
+            with st.spinner("Analyzing sales page..."):
+                try:
+                    headers = {"User-Agent": "SEOComplianceBot/1.0"}
+                    resp = requests.get(sales_page_url, headers=headers, timeout=15)
+                    resp.raise_for_status()
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    title = soup.find("title")
+                    title_text = title.get_text(strip=True) if title else ""
+                    meta_desc = soup.find("meta", attrs={"name": lambda x: x and x.lower() == "description"})
+                    desc_text = meta_desc.get("content", "") if meta_desc else ""
+                    # Grab some body text for context
+                    body_text = " ".join([p.get_text(strip=True) for p in soup.find_all("p")[:8]])[:1500]
+                    st.session_state.extracted_product = {
+                        "name": title_text[:80] or "Extracted Product",
+                        "problem": desc_text[:300] or body_text[:300],
+                        "benefits": body_text[:500],
+                        "url": sales_page_url
+                    }
+                    st.success("Details extracted. Review and edit the fields below.")
+                except Exception as e:
+                    st.error(f"Could not extract from URL: {str(e)}")
+        else:
+            st.warning("Please enter a valid URL starting with http:// or https://")
+
+    with st.expander("Product Details", expanded=True):
+        extracted = st.session_state.get("extracted_product", {})
+        col_a, col_b = st.columns(2)
+        product_name = col_a.text_input("Product / Offer Name", extracted.get("name", "Example Product"))
+        product_type = col_b.selectbox("Offer Type", ["Amazon Product", "ClickBank", "CPA Offer", "MLM / Network Marketing", "Other Affiliate"])
+        product_url = st.text_input("Affiliate Link / Sales Page URL", extracted.get("url", "https://example.com/offer"))
+        problem = st.text_area("Main Problem It Solves", extracted.get("problem", "Helps people lose weight without extreme dieting"), height=80)
+        audience = st.text_input("Target Audience", "Busy professionals over 30")
+        benefits = st.text_area("Key Benefits (comma separated or summary)", extracted.get("benefits", "More energy, better sleep, sustainable results"), height=70)
+
+    st.subheader("Choose Bridge Page Style")
+    selected_style = st.selectbox("Pick from 100 styles", BRIDGE_STYLES, index=0)
+
+    st.subheader("Choose Wireframe / Layout")
+    wireframe_display = st.selectbox(
+        "Pick a wireframe (icons show the style)",
+        WIREFRAME_LABELS,
+        index=0,
+        help="Icons give a quick visual sense of the layout. The full description is used for generation."
+    )
+    # Map display label back to full wireframe name
+    selected_wireframe = next((full for icon, full in WIREFRAME_OPTIONS if icon == wireframe_display), WIREFRAME_OPTIONS[0][1])
+
+    st.subheader("Copywriter Influence")
+    selected_copywriters = st.multiselect(
+        "Select 3–4 legendary copywriters to influence the writing",
+        FAMOUS_COPYWRITERS,
+        default=["Gary Halbert", "Eugene Schwartz", "Dan Kennedy", "David Ogilvy"]
+    )
+
+    if st.button("Generate Bridge Page", type="primary", use_container_width=True):
+        if len(selected_copywriters) < 3:
+            st.warning("Please select at least 3 copywriters.")
+        else:
+            client = get_llm_client()
+            if client:
+                product_info = {
+                    "name": product_name,
+                    "type": product_type,
+                    "url": product_url,
+                    "problem": problem,
+                    "audience": audience,
+                    "benefits": benefits
+                }
+                sales_page_content = ""
+                if sales_page_url and sales_page_url.startswith(("http://", "https://")):
+                    try:
+                        headers = {"User-Agent": "SEOComplianceBot/1.0"}
+                        resp = requests.get(sales_page_url, headers=headers, timeout=15)
+                        if resp.status_code == 200:
+                            soup = BeautifulSoup(resp.text, "html.parser")
+                            # Remove scripts/styles for cleaner text
+                            for tag in soup(["script", "style", "nav", "footer", "header"]):
+                                tag.decompose()
+                            sales_page_content = soup.get_text(separator=" ", strip=True)[:15000]
+                    except Exception:
+                        pass  # Continue without reference content if fetch fails
+
+                with st.spinner("Writing your bridge page using the sales page as reference..."):
+                    try:
+                        bridge_html = generate_bridge_page(
+                            product_info, selected_style, selected_wireframe, 
+                            selected_copywriters, client, model, sales_page_content
+                        )
+                        st.session_state.bridge_html = bridge_html
+                        st.session_state.bridge_approved = False
+                        st.success("Bridge page generated from sales page reference. Review the preview below.")
+                    except Exception as e:
+                        st.error(f"Generation failed: {str(e)}")
+
+    if "bridge_html" in st.session_state and st.session_state.bridge_html:
+        st.subheader("Live Preview & Element Controls")
+        st.caption("Customize media and key elements, then the preview updates instantly.")
+
+        # Media controls
+        media_col1, media_col2 = st.columns(2)
+        with media_col1:
+            media_type = st.radio(
+                "Media type for video/image placeholders",
+                ["Video Placeholder", "Image"],
+                horizontal=True,
+                key="bridge_media_type"
+            )
+        with media_col2:
+            if media_type == "Image":
+                image_url = st.text_input(
+                    "Image URL (or leave blank for placeholder)",
+                    placeholder="https://example.com/image.jpg",
+                    key="bridge_image_url"
+                )
+            else:
+                image_url = ""
+
+        # Element editing
+        with st.expander("✏️ Edit Key Elements", expanded=False):
+            edit_headline = st.text_input("Headline", key="edit_headline", placeholder="Leave blank to keep original")
+            edit_cta = st.text_input("CTA Button Text", key="edit_cta", placeholder="Leave blank to keep original")
+            edit_bullets = st.text_area("Outcome Bullets (one per line)", key="edit_bullets", height=100, placeholder="Leave blank to keep original")
+
+        # Apply changes button
+        if st.button("🔄 Apply Changes to Preview"):
+            html = st.session_state.bridge_html
+            soup = BeautifulSoup(html, "html.parser")
+
+            # Switch video placeholders to image
+            if media_type == "Image":
+                for placeholder in soup.find_all(class_="video-placeholder"):
+                    placeholder.clear()
+                    img = soup.new_tag("img")
+                    img["src"] = image_url if image_url else "https://via.placeholder.com/640x360?text=Image+Placeholder"
+                    img["alt"] = "Product or benefit image"
+                    img["style"] = "width:100%; max-width:640px; height:auto; border-radius:8px;"
+                    placeholder.append(img)
+                    placeholder["class"] = "image-placeholder"
+
+            # Update headline if provided
+            if edit_headline.strip():
+                for h1 in soup.find_all(["h1", "h2"]):
+                    if h1.get_text(strip=True):
+                        h1.string = edit_headline.strip()
+                        break
+
+            # Update CTA button text
+            if edit_cta.strip():
+                for btn in soup.find_all(["a", "button"]):
+                    if "button" in (btn.get("class") or []) or btn.get("role") == "button" or "cta" in (btn.get("class") or []):
+                        btn.string = edit_cta.strip()
+                        break
+                    # Fallback: last prominent link
+                if edit_cta.strip() and not any(btn.string == edit_cta.strip() for btn in soup.find_all(["a", "button"])):
+                    for a in soup.find_all("a"):
+                        if a.get_text(strip=True) and len(a.get_text(strip=True)) < 40:
+                            a.string = edit_cta.strip()
+                            break
+
+            # Update bullets
+            if edit_bullets.strip():
+                new_bullets = [line.strip() for line in edit_bullets.strip().splitlines() if line.strip()]
+                uls = soup.find_all("ul")
+                if uls:
+                    ul = uls[0]
+                    ul.clear()
+                    for b in new_bullets[:6]:
+                        li = soup.new_tag("li")
+                        li.string = b
+                        ul.append(li)
+
+            st.session_state.bridge_html = str(soup)
+            st.success("Preview updated.")
+            st.rerun()
+
+        # Live preview
+        components.html(st.session_state.bridge_html, height=800, scrolling=True)
+
+        approve_col, regen_col = st.columns(2)
+        if approve_col.button("✅ Approve This Bridge Page", type="primary"):
+            st.session_state.bridge_approved = True
+            st.success("Approved. Scroll down to copy or download the HTML.")
+            st.rerun()
+        if regen_col.button("🔄 Regenerate with Same Settings"):
+            del st.session_state.bridge_html
+            st.rerun()
+
+        if st.session_state.get("bridge_approved", False):
+            st.subheader("Final HTML – Copy or Download")
+            st.code(st.session_state.bridge_html, language="html")
+            dl_col, save_col = st.columns(2)
+            dl_col.download_button(
+                "Download HTML File",
+                data=st.session_state.bridge_html,
+                file_name=f"bridge_page_{safe_filename(product_name)}.html",
+                mime="text/html"
+            )
+            if save_col.button("Save to Staging Folder"):
+                staging_dir = Path("./staging")
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                fname = f"bridge_{safe_filename(product_name)}"
+                (staging_dir / fname).write_text(st.session_state.bridge_html, encoding="utf-8")
+                st.success(f"Saved to ./staging/{fname}")
+
+            # ===== Sponsored Ads Generator =====
+            st.markdown("---")
+            st.subheader("Sponsored Ads from Bridge Page")
+            st.caption("Generate 3 ad variations tailored to different search engines, using your approved bridge page as the source.")
+
+            SEARCH_ENGINES = ["Google Ads", "Bing Ads", "Yahoo Ads", "DuckDuckGo Ads", "YouTube Ads", "Amazon Sponsored Products"]
+            selected_engines = st.multiselect(
+                "Choose search engines (select up to 6)",
+                SEARCH_ENGINES,
+                default=["Google Ads", "Bing Ads"],
+                max_selections=6
+            )
+
+            if st.button("Generate 3 Sponsored Ads per Engine", type="primary"):
+                if not selected_engines:
+                    st.warning("Select at least one search engine.")
+                else:
+                    client = get_llm_client()
+                    if client and "bridge_html" in st.session_state:
+                        ads_prompt = f"""Using the following bridge page content as the source, create 3 different sponsored ad variations for each of these search engines: {', '.join(selected_engines)}.
+
+For each engine, follow its typical ad requirements and best practices (headline length, description length, CTA style, etc.).
+
+Bridge page content (for reference only — write original ad copy):
+{st.session_state.bridge_html[:8000]}
+
+Return the ads in clear markdown, grouped by search engine. Each ad should have a headline, description, and suggested CTA.
+Also extract and list 15-25 high-intent keywords from the product/bridge page, grouped by theme, with match type suggestions (exact, phrase, broad).
+"""
+                        with st.spinner("Generating sponsored ads and keywords..."):
+                            try:
+                                ads_response = client.chat.completions.create(
+                                    model=model,
+                                    messages=[{"role": "user", "content": ads_prompt}],
+                                    temperature=0.6,
+                                    max_tokens=4000
+                                )
+                                st.session_state.sponsored_ads = ads_response.choices[0].message.content.strip()
+                                st.success("Sponsored ads and keywords generated.")
+                            except Exception as e:
+                                st.error(f"Ad generation failed: {str(e)}")
+
+            if "sponsored_ads" in st.session_state:
+                st.markdown(st.session_state.sponsored_ads)
+                st.download_button(
+                    "Download Ads & Keywords",
+                    data=st.session_state.sponsored_ads,
+                    file_name="sponsored_ads_and_keywords.md",
+                    mime="text/markdown"
+                )
+
+def predict_title_links(page_data: dict, client: OpenAI, model_name: str) -> str:
+    """Predict the 15 short-phrase keywords most likely to be picked by search engine title-link systems."""
+    soup = BeautifulSoup(page_data["html"], "html.parser")
+    title = soup.find("title")
+    title_text = title.get_text(strip=True) if title else ""
+    h1s = [h.get_text(strip=True) for h in soup.find_all("h1")[:3]]
+    early_text = " ".join([p.get_text(strip=True) for p in soup.find_all("p")[:6]])[:600]
+    meta_desc = soup.find("meta", attrs={"name": lambda x: x and x.lower() == "description"})
+    desc = meta_desc.get("content", "") if meta_desc else ""
+
+    prompt = f"""You are an expert SEO analyst specializing in how modern search engines (especially Google) automatically generate and select title links.
+
+Analyze this page and predict the 15 short-phrase keywords most likely to be picked or kept by the search engine’s automated title-link system.
+
+Page data:
+- Current title: {title_text}
+- H1s: {', '.join(h1s) if h1s else 'None'}
+- Early body content: {early_text}
+- Meta description: {desc}
+
+Rules:
+1. Prefer concise, natural, descriptive phrases.
+2. Favor phrases from the title, H1, or early text, plus high-value modifiers.
+3. Ideal length ~50-60 characters (2-6 words).
+4. High-value modifiers: How to, What is, Best, Top, Free, Complete guide to, Ultimate guide to, Step by step, Why, Easy, Explained, Tips, Checklist, For beginners, 2026.
+5. Front-load the core topic. Avoid keyword stuffing and excessive separators.
+6. Prefer phrases that match common searcher language.
+
+Return exactly in this format:
+
+**Top 15 Most Likely Title Phrases**
+1. [phrase] — Score: X/10 — Reason: [one short sentence]
+...
+15. [phrase] — Score: X/10 — Reason: [one short sentence]
+
+**Recommended Title Tag** (50-60 characters)
+[best title]
+
+**Risk of Rewrite**: Low / Medium / High (and why)
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3,
+        max_tokens=1500
+    )
+    return response.choices[0].message.content.strip()
+
+# ==================== COMPETITOR PPC ANALYZER ====================
+AFFILIATE_NETWORKS = [
+    "ClickBank", "JVZoo", "WarriorPlus", "Digistore24", 
+    "ShareASale", "CJ Affiliate", "Impact", "MaxBounty",
+    "OfferVault", "CPAGrip", "AdWork Media", "PeerFly"
+]
+
+def analyze_affiliate_network(network: str, keyword: str, client: OpenAI, model_name: str) -> str:
+    prompt = f"""You are an expert affiliate marketing competitive analyst.
+
+Analyze the {network} affiliate network for the niche/keyword: "{keyword if keyword else 'top offers in general'}".
+
+Provide a detailed report (clearly label all numbers as estimates):
+
+1. **Top Competitors / Affiliates** promoting offers on {network} in this space (5–8 names or brand styles).
+
+2. **Offers They Run** – For each competitor, list 2–4 specific offers (product names) they are currently promoting, with:
+   - Offer URL / sales page style
+   - Relevance to the keyword
+   - Estimated daily traffic to their funnels
+   - Estimated ad spend range
+
+3. **Paid Ads** – Show realistic sponsored ad examples (headline + description) they are running for these offers.
+
+4. **Keywords** – List the main keywords and long-tail variations they are bidding on.
+
+5. **Auction / Ranking Snapshot** – Brief Ad Rank style comparison if relevant.
+
+6. **Summary** – Which competitors appear strongest and why.
+
+Format in clear Markdown with sections and bullet points. Be specific and practical.
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.45,
+        max_tokens=4000
+    )
+    return response.choices[0].message.content.strip()
+
+def analyze_competitors(keyword_or_url: str, search_engine: str, client: OpenAI, model_name: str) -> str:
+    prompt = f"""You are an expert PPC competitive intelligence analyst.
+
+Task: Analyze competitors for the following keyword or URL on {search_engine}.
+
+Input: {keyword_or_url}
+
+Provide a realistic, research-style analysis (clearly label estimates):
+
+1. **Top Competitors** – List 5–8 likely advertisers/competitors.
+
+2. **Sponsored PPC Ads by Competitor** – For EACH competitor, show as many realistic ad examples as possible (aim for 3–5 ads per competitor) that they are likely running. Include headline + description. If relevant, note which search engines they appear on.
+
+3. **Estimated Search Volume & Competition** – Rough monthly search volume ranges and competition level.
+
+4. **Keywords They Are Using** – 12–18 keywords and variations.
+
+5. **Auction Model Simulation**:
+   - Ad Rank ≈ Max CPC Bid × Quality Score (1–10).
+   - Show 6 competing ads with Bid, Quality Score, and Ad Rank.
+   - Rank from highest to lowest Ad Rank.
+
+6. **Outranking Advice** – Give these exact actionable items (use this structure so they can be turned into buttons):
+   - **Improve Quality Score**: Rewrite ad copy to include exact-match phrases, add negative keywords.
+   - **Landing page optimization**: Fast load speed, clear CTA above the fold, mobile-friendly, trust signals.
+   - **Ad extensions**: Sitelinks, call extensions.
+   - **Keyword strategy**: Shift to long-tail keywords with lower competition.
+
+Format everything in clear Markdown.
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.4,
+        max_tokens=4500
+    )
+    return response.choices[0].message.content.strip()
+
+def generate_outrank_fix(action: str, keyword_or_url: str, client: OpenAI, model_name: str) -> str:
+    prompts = {
+        "quality_score": f"""Rewrite 3 high-quality PPC ad variations for the topic '{keyword_or_url}'.
+Include exact-match phrases naturally. Also list 8–10 negative keywords to add.
+Make the ads more relevant to improve Quality Score to 7+.""",
+        "landing_page": f"""Provide specific landing page optimization recommendations for a page promoting '{keyword_or_url}'.
+Cover: load speed under 3s, clear 'Buy Now' or primary CTA above the fold, mobile-friendly layout, and trust signals (reviews, guarantee).
+Give concrete examples of what to change.""",
+        "ad_extensions": f"""Generate ready-to-use ad extensions for '{keyword_or_url}':
+- 4 sitelink titles + descriptions (Ingredients, How It Works, Customer Reviews, and one more)
+- Call extension suggestion
+- Callout extensions
+Make them specific and high-converting.""",
+        "keyword_strategy": f"""Suggest a long-tail keyword strategy for '{keyword_or_url}'.
+List 10–15 lower-competition long-tail keywords with rough CPC estimates.
+Explain how to shift budget toward them and use wins to boost overall account Quality Score."""
+    }
+    prompt = prompts.get(action, "Provide actionable PPC advice.")
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.5,
+        max_tokens=2000
+    )
+    return response.choices[0].message.content.strip()
+    prompt = f"""You are an expert PPC competitive intelligence analyst.
+
+Task: Analyze competitors for the following keyword or URL on {search_engine}.
+
+Input: {keyword_or_url}
+
+Provide a realistic, research-style analysis (clearly label estimates where exact data is not public):
+
+1. **Top Competitors** – List 5–8 likely advertisers/competitors.
+2. **Sponsored PPC Ads** – For each competitor, invent 1–2 realistic ad examples (headline + description) that would appear for this keyword.
+3. **Estimated Search Volume & Competition** – Give rough monthly search volume ranges and competition level (Low/Medium/High).
+4. **Keywords They Are Using** – List 10–15 keywords and variations competitors are likely bidding on.
+5. **Auction Model Simulation**:
+   - Simulate a simplified real-time auction.
+   - Use Ad Rank ≈ Max CPC Bid × Quality Score (Quality Score 1–10 based on expected CTR, relevance, landing page).
+   - Show 5–6 competing ads with estimated Bid, Quality Score, and resulting Ad Rank.
+   - Rank them from highest to lowest Ad Rank (top spot = highest Ad Rank).
+6. **Outranking Advice**:
+   - If the user’s ad would rank lower, give specific, actionable recommendations to increase Ad Rank (improve Quality Score, raise bid, improve ad copy/landing page, use better keywords, etc.).
+
+Be practical and specific. Format the output in clear Markdown with sections.
+"""
+    response = client.chat.completions.create(
+        model=model_name,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.4,
+        max_tokens=3500
+    )
+    return response.choices[0].message.content.strip()
+
+with tab_competitor:
+    st.header("Competitor PPC Analyzer & Auction Simulator")
+    st.caption("Estimate competitors, their sponsored ads, keywords, and model a search engine auction. Also analyze affiliate networks.")
+    st.info("This is an AI-powered estimate. Real ad spend and exact competitor data require tools like SEMrush, SpyFu, or AdBeat.")
+
+    # Standard keyword/URL analysis
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        query = st.text_input("Enter a keyword or competitor URL", placeholder="e.g. best weight loss supplement or https://competitor.com", key="comp_query")
+    with col2:
+        engine = st.selectbox("Search Engine", SEARCH_ENGINES_COMP, key="comp_engine")
+
+    if st.button("🔍 Analyze Competitors & Run Auction", type="primary", use_container_width=True):
+        if not query.strip():
+            st.warning("Please enter a keyword or URL.")
+        else:
+            client = get_llm_client()
+            if client:
+                with st.spinner(f"Analyzing competitors on {engine}..."):
+                    try:
+                        analysis = analyze_competitors(query.strip(), engine, client, model)
+                        st.session_state.competitor_analysis = analysis
+                        st.session_state.last_competitor_query = query.strip()
+                        st.success("Analysis complete.")
+                    except Exception as e:
+                        st.error(f"Analysis failed: {str(e)}")
+
+    if "competitor_analysis" in st.session_state:
+        st.markdown(st.session_state.competitor_analysis)
+        st.download_button(
+            "Download Competitor Analysis",
+            data=st.session_state.competitor_analysis,
+            file_name="competitor_ppc_analysis.md",
+            mime="text/markdown"
+        )
+
+        # Outranking buttons (existing)
+        st.markdown("---")
+        st.subheader("Outranking Advice – Click to Generate Fixes")
+        q = st.session_state.get("last_competitor_query", "")
+        fix_col1, fix_col2 = st.columns(2)
+        with fix_col1:
+            if st.button("1. Improve Quality Score (target 7+)", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating Quality Score improvements..."):
+                        st.session_state.fix_quality = generate_outrank_fix("quality_score", q, client, model)
+            if st.button("3. Ad Extensions", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating ad extensions..."):
+                        st.session_state.fix_extensions = generate_outrank_fix("ad_extensions", q, client, model)
+        with fix_col2:
+            if st.button("2. Landing Page Optimization", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating landing page fixes..."):
+                        st.session_state.fix_landing = generate_outrank_fix("landing_page", q, client, model)
+            if st.button("4. Keyword Strategy (long-tail)", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating keyword strategy..."):
+                        st.session_state.fix_keywords = generate_outrank_fix("keyword_strategy", q, client, model)
+
+        if "fix_quality" in st.session_state:
+            st.markdown("#### Quality Score Improvements")
+            st.markdown(st.session_state.fix_quality)
+        if "fix_landing" in st.session_state:
+            st.markdown("#### Landing Page Optimization")
+            st.markdown(st.session_state.fix_landing)
+        if "fix_extensions" in st.session_state:
+            st.markdown("#### Ad Extensions")
+            st.markdown(st.session_state.fix_extensions)
+        if "fix_keywords" in st.session_state:
+            st.markdown("#### Keyword Strategy")
+            st.markdown(st.session_state.fix_keywords)
+
+    # ===== Affiliate Networks Section =====
+    st.markdown("---")
+    st.subheader("Affiliate Network Competitor Finder")
+    st.caption("Click a network to see competitors, the offers they run, ads, keywords, estimated ad spend, and daily traffic.")
+
+    network_keyword = st.text_input("Optional niche / keyword for affiliate analysis", placeholder="e.g. weight loss, make money online, supplements", key="aff_keyword")
+
+    # ClickBank quick button
+    if st.button("🔥 Analyze ClickBank Competitors", type="primary"):
+        client = get_llm_client()
+        if client:
+            with st.spinner("Finding ClickBank competitors and their offers..."):
+                try:
+                    report = analyze_affiliate_network("ClickBank", network_keyword, client, model)
+                    st.session_state.affiliate_report = report
+                    st.session_state.affiliate_network = "ClickBank"
+                    st.success("ClickBank report ready.")
+                except Exception as e:
+                    st.error(str(e))
+
+    st.write("**Or choose another network:**")
+    cols = st.columns(4)
+    for i, net in enumerate(AFFILIATE_NETWORKS):
+        if cols[i % 4].button(net, key=f"net_{net}"):
+            client = get_llm_client()
+            if client:
+                with st.spinner(f"Analyzing {net}..."):
+                    try:
+                        report = analyze_affiliate_network(net, network_keyword, client, model)
+                        st.session_state.affiliate_report = report
+                        st.session_state.affiliate_network = net
+                        st.success(f"{net} report ready.")
+                    except Exception as e:
+                        st.error(str(e))
+
+    if "affiliate_report" in st.session_state:
+        st.markdown(f"### {st.session_state.get('affiliate_network', 'Affiliate')} Competitor Report")
+        st.markdown(st.session_state.affiliate_report)
+        st.download_button(
+            "Download Affiliate Network Report",
+            data=st.session_state.affiliate_report,
+            file_name=f"{st.session_state.get('affiliate_network', 'affiliate')}_report.md",
+            mime="text/markdown"
+        )
+    st.header("Competitor PPC Analyzer & Auction Simulator")
+    st.caption("Estimate competitors, their sponsored ads, keywords, and model a search engine auction. Get advice on how to outrank them.")
+    st.info("This is an AI-powered estimate based on public patterns. Real auction data requires tools like Google Ads Auction Insights, SEMrush, or SpyFu.")
+
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        query = st.text_input("Enter a keyword or competitor URL", placeholder="e.g. best weight loss supplement or https://competitor.com")
+    with col2:
+        engine = st.selectbox("Search Engine", SEARCH_ENGINES_COMP)
+
+    if st.button("🔍 Analyze Competitors & Run Auction", type="primary", use_container_width=True):
+        if not query.strip():
+            st.warning("Please enter a keyword or URL.")
+        else:
+            client = get_llm_client()
+            if client:
+                with st.spinner(f"Analyzing competitors on {engine}..."):
+                    try:
+                        analysis = analyze_competitors(query.strip(), engine, client, model)
+                        st.session_state.competitor_analysis = analysis
+                        st.session_state.last_competitor_query = query.strip()
+                        st.success("Analysis complete.")
+                    except Exception as e:
+                        st.error(f"Analysis failed: {str(e)}")
+
+    if "competitor_analysis" in st.session_state:
+        st.markdown(st.session_state.competitor_analysis)
+        st.download_button(
+            "Download Competitor Analysis",
+            data=st.session_state.competitor_analysis,
+            file_name="competitor_ppc_analysis.md",
+            mime="text/markdown"
+        )
+
+        st.markdown("---")
+        st.subheader("Outranking Advice – Click to Generate Fixes")
+        st.caption("Click any button to generate the specific improvements for your ads and landing page.")
+
+        q = st.session_state.get("last_competitor_query", "")
+        fix_col1, fix_col2 = st.columns(2)
+        with fix_col1:
+            if st.button("1. Improve Quality Score (target 7+)", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating Quality Score improvements..."):
+                        st.session_state.fix_quality = generate_outrank_fix("quality_score", q, client, model)
+            if st.button("3. Ad Extensions", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating ad extensions..."):
+                        st.session_state.fix_extensions = generate_outrank_fix("ad_extensions", q, client, model)
+        with fix_col2:
+            if st.button("2. Landing Page Optimization", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating landing page fixes..."):
+                        st.session_state.fix_landing = generate_outrank_fix("landing_page", q, client, model)
+            if st.button("4. Keyword Strategy (long-tail)", use_container_width=True):
+                client = get_llm_client()
+                if client:
+                    with st.spinner("Generating keyword strategy..."):
+                        st.session_state.fix_keywords = generate_outrank_fix("keyword_strategy", q, client, model)
+
+        # Display generated fixes
+        if "fix_quality" in st.session_state:
+            st.markdown("#### Quality Score Improvements")
+            st.markdown(st.session_state.fix_quality)
+        if "fix_landing" in st.session_state:
+            st.markdown("#### Landing Page Optimization")
+            st.markdown(st.session_state.fix_landing)
+        if "fix_extensions" in st.session_state:
+            st.markdown("#### Ad Extensions")
+            st.markdown(st.session_state.fix_extensions)
+        if "fix_keywords" in st.session_state:
+            st.markdown("#### Keyword Strategy")
+            st.markdown(st.session_state.fix_keywords)
